@@ -1,0 +1,12 @@
+[project]
+name = "shotr"
+version = "0.1.0"
+description = "Lightweight screen capture and video downloader"
+dependencies = [
+    "PyQt6",
+    "mss",
+    "Pillow",
+    "yt-dlp",
+    "keyboard",
+    "pyperclip"
+]
