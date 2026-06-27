@@ -1,5 +1,6 @@
 import os
 import sys
+import json
 from pathlib import Path
 
 # Load .env from project root if it exists
@@ -28,6 +29,38 @@ DEFAULT_VIDEO_DIR.mkdir(parents=True, exist_ok=True)
 # Hotkeys
 HOTKEY_SCREENSHOT = "ctrl+shift+s"
 
-# KIE.ai API
-KIE_API_KEY = os.environ.get("KIE_API_KEY", "")
-KIE_API_BASE = "https://api.kie.ai"
+# Settings
+SETTINGS_PATH = APP_DATA_DIR / "settings.json"
+
+DEFAULT_SETTINGS = {
+    "provider": "Google Gemini",
+    "gemini_api_key": os.environ.get("GEMINI_API_KEY", ""),
+    "gemini_model": "gemini-3.1-flash-image",
+}
+
+def load_settings():
+    if SETTINGS_PATH.exists():
+        try:
+            with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return {**DEFAULT_SETTINGS, **data}
+        except Exception:
+            pass
+    return DEFAULT_SETTINGS.copy()
+
+def save_settings(settings):
+    with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+        json.dump(settings, f, indent=4)
+
+SETTINGS = load_settings()
+
+GEMINI_API_KEY = SETTINGS["gemini_api_key"]
+ACTIVE_PROVIDER = SETTINGS["provider"]
+GEMINI_MODEL = SETTINGS["gemini_model"]
+
+def reload_keys():
+    global SETTINGS, GEMINI_API_KEY, ACTIVE_PROVIDER, GEMINI_MODEL
+    SETTINGS = load_settings()
+    GEMINI_API_KEY = SETTINGS["gemini_api_key"]
+    ACTIVE_PROVIDER = SETTINGS["provider"]
+    GEMINI_MODEL = SETTINGS["gemini_model"]

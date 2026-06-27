@@ -1,6 +1,4 @@
 import base64
-import json
-import time
 import requests
 import threading
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QTextEdit,
@@ -11,10 +9,8 @@ from PyQt6.QtGui import QPixmap, QImage
 from PyQt6.QtCore import Qt, QObject, pyqtSignal, QBuffer, QIODevice, QEvent
 import config
 
-# KIE.ai API endpoints
-KIE_UPLOAD_URL = "https://kieai.redpandaai.co/api/file-base64-upload"
-KIE_CREATE_TASK_URL = "https://api.kie.ai/api/v1/jobs/createTask"
-KIE_TASK_STATUS_URL = "https://api.kie.ai/api/v1/jobs/recordInfo"
+# Google Gemini API
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 # ── Tokens (matched to preview_window.py) ──
 BG_BASE    = "#111111"
@@ -30,97 +26,77 @@ RED        = "#EF4444"
 
 
 class AiWorker:
-    """Runs KIE.ai API calls off the main thread."""
+    """Runs Google Gemini image editing off the main thread."""
     
-    def __init__(self, api_key, prompt, image_base64, callback):
+    def __init__(self, api_key, model, prompt, image_base64, callback):
         self.api_key = api_key
+        self.model = model
         self.prompt = prompt
         self.image_base64 = image_base64
         self.callback = callback
 
     def run(self):
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json"
+        url = f"{GEMINI_API_BASE}/{self.model}:generateContent?key={self.api_key}"
+        headers = {"Content-Type": "application/json"}
+        payload = {
+            "contents": [{
+                "parts": [
+                    {"text": self.prompt},
+                    {
+                        "inlineData": {
+                            "mimeType": "image/png",
+                            "data": self.image_base64
+                        }
+                    }
+                ]
+            }],
+            "generationConfig": {
+                "responseModalities": ["IMAGE", "TEXT"]
+            }
         }
         try:
-            # ── Step 1: Upload image ──
-            upload_payload = {
-                "base64Data": f"data:image/png;base64,{self.image_base64}",
-                "uploadPath": "images/base64",
-                "fileName": f"shotr_{int(time.time())}.png"
-            }
-            upload_res = requests.post(KIE_UPLOAD_URL, json=upload_payload, headers=headers, timeout=30)
-            upload_data = upload_res.json()
-            if upload_res.status_code != 200 or not upload_data.get("data", {}).get("downloadUrl"):
-                self.callback(("error", "upload_failed", str(upload_data)))
-                return
-            image_url = upload_data["data"]["downloadUrl"]
+            res = requests.post(url, json=payload, headers=headers, timeout=120)
+            data = res.json() or {}
 
-            # ── Step 2: Create task ──
-            task_payload = {
-                "model": "nano-banana-2",
-                "input": {
-                    "prompt": self.prompt,
-                    "image_input": [image_url],
-                    "aspect_ratio": "auto",
-                    "resolution": "1K",
-                    "output_format": "png"
-                }
-            }
-            task_res = requests.post(KIE_CREATE_TASK_URL, json=task_payload, headers=headers, timeout=30)
-            task_data = task_res.json()
-            if task_res.status_code == 401:
-                self.callback(("error", "auth_failed", ""))
+            if res.status_code == 401 or res.status_code == 403:
+                self.callback(("error", "auth_failed", data.get("error", {}).get("message", "")))
                 return
-            if task_res.status_code == 429:
+            if res.status_code == 429:
                 self.callback(("error", "rate_limited", ""))
                 return
-            if task_res.status_code != 200:
-                self.callback(("error", "task_failed", f"HTTP {task_res.status_code}"))
-                return
-            task_id = task_data.get("data", {}).get("task_id") or task_data.get("data", {}).get("taskId")
-            if not task_id:
-                self.callback(("error", "no_task_id", str(task_data)))
+            if res.status_code != 200:
+                err_msg = data.get("error", {}).get("message", f"HTTP {res.status_code}")
+                self.callback(("error", "task_failed", err_msg))
                 return
 
-            # ── Step 3: Poll for result ──
-            for i in range(60):
-                time.sleep(2)
-                status_res = requests.get(f"{KIE_TASK_STATUS_URL}?taskId={task_id}", headers=headers, timeout=15)
-                status_data = status_res.json()
-                state = status_data.get("data", {}).get("state", "")
-                
-                if state == "success":
-                    result_json_str = status_data.get("data", {}).get("resultJson", "")
-                    try:
-                        result_json = json.loads(result_json_str)
-                    except Exception:
-                        result_json = {}
-                    result_urls = result_json.get("resultUrls", [])
-                    if not result_urls:
-                        self.callback(("error", "no_output", ""))
-                        return
-                    img_response = requests.get(result_urls[0], timeout=30)
-                    qimg = QImage.fromData(img_response.content)
+            # Extract image from response
+            candidates = data.get("candidates", [])
+            if not candidates:
+                self.callback(("error", "no_output", "No candidates in response"))
+                return
+
+            parts = candidates[0].get("content", {}).get("parts", [])
+            
+            # Find the image part
+            for part in parts:
+                inline = part.get("inlineData")
+                if inline and inline.get("data"):
+                    img_bytes = base64.b64decode(inline["data"])
+                    qimg = QImage.fromData(img_bytes)
                     if qimg.isNull():
                         self.callback(("error", "decode_failed", ""))
                         return
                     pixmap = QPixmap.fromImage(qimg)
                     self.callback(("success", pixmap))
                     return
-                elif state == "failed":
-                    fail_msg = status_data.get("data", {}).get("message", "")
-                    if not fail_msg:
-                        fail_msg = status_data.get("data", {}).get("failReason", "")
-                    self.callback(("error", "task_rejected", fail_msg))
-                    return
-                    
-                # Send progress updates every 10 seconds
-                if (i + 1) % 5 == 0:
-                    self.callback(("progress", f"Still working... ({(i+1)*2}s)"))
-                    
-            self.callback(("error", "timeout", ""))
+
+            # No image found — maybe it returned text only
+            text_parts = [p.get("text", "") for p in parts if "text" in p]
+            if text_parts:
+                self.callback(("error", "no_output", "Model returned text only: " + " ".join(text_parts)))
+            else:
+                self.callback(("error", "no_output", ""))
+
         except requests.exceptions.ConnectionError:
             self.callback(("error", "connection", ""))
         except requests.exceptions.Timeout:
@@ -238,12 +214,14 @@ class AiChatPanel(QWidget):
         """)
         hl.addWidget(title)
         hl.addStretch()
-        model_label = QLabel("nano-banana-2")
-        model_label.setStyleSheet(f"""
+        
+        provider_model_text = f"{config.ACTIVE_PROVIDER} • {config.GEMINI_MODEL}"
+        self.model_label = QLabel(provider_model_text)
+        self.model_label.setStyleSheet(f"""
             QLabel {{ background:transparent; border:none; color:{TEXT_SEC};
                       font-family:"Consolas",monospace; font-size:11px; }}
         """)
-        hl.addWidget(model_label)
+        hl.addWidget(self.model_label)
         layout.addWidget(header)
         
         # ── Chat scroll ──
@@ -433,9 +411,15 @@ class AiChatPanel(QWidget):
         prompt = self.input_field.text().strip()
         if not prompt:
             return
-        if not config.KIE_API_KEY:
-            self.add_bubble("⚠️ API key not configured.\n\nAdd KIE_API_KEY to your .env file.", is_user=False, is_error=True)
+        if not config.ACTIVE_PROVIDER:
+            self.add_bubble("⚠️ AI Provider not configured. Open Settings.", is_user=False, is_error=True)
             return
+            
+        if not config.GEMINI_API_KEY:
+            self.add_bubble("⚠️ API key not configured.\n\nAdd your Gemini API key in Settings.", is_user=False, is_error=True)
+            return
+            
+
         
         self._last_prompt = prompt
         self.input_field.clear()
@@ -458,9 +442,15 @@ class AiChatPanel(QWidget):
         else:
             image_pixmap = self.canvas.current_pixmap
         
+        if image_pixmap is None:
+            self._remove_processing_bubble()
+            self.add_bubble("⚠️ No image loaded to edit.", is_user=False, is_error=True)
+            self._set_processing(False)
+            return
+        
         image_b64 = self.pixmap_to_base64(image_pixmap)
         self._cancelled = False
-        worker = AiWorker(config.KIE_API_KEY, prompt, image_b64, self._handle_result)
+        worker = AiWorker(config.GEMINI_API_KEY, config.GEMINI_MODEL, prompt, image_b64, self._handle_result)
         self._thread = threading.Thread(target=worker.run, daemon=True)
         self._thread.start()
         self.ref_image_base64 = None
@@ -527,6 +517,9 @@ class AiChatPanel(QWidget):
             pixmap = result[1]
             self.add_bubble("✅ Done! Image updated.", is_user=False, pixmap=pixmap)
             self.image_updated.emit(pixmap)
+        elif kind == "success_text":
+            text = result[1]
+            self.add_bubble(text, is_user=False)
         elif kind == "error":
             error_type = result[1]
             detail = result[2] if len(result) > 2 else ""

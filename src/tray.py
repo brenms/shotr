@@ -3,6 +3,7 @@ import threading
 from pathlib import Path
 from PyQt6.QtWidgets import QSystemTrayIcon, QMenu, QApplication, QStyle
 from PyQt6.QtGui import QIcon, QAction
+from settings_window import SettingsWindow
 
 class SystemTrayApp:
     def __init__(self, app: QApplication):
@@ -28,6 +29,12 @@ class SystemTrayApp:
         self.menu.addAction(self.action_capture)
         
         self.menu.addSeparator()
+
+        self.action_settings = QAction("Settings")
+        self.action_settings.triggered.connect(self.open_settings)
+        self.menu.addAction(self.action_settings)
+        
+        self.menu.addSeparator()
         
         self.action_quit = QAction("Quit")
         self.action_quit.triggered.connect(self.quit_app)
@@ -47,6 +54,12 @@ class SystemTrayApp:
 
     def trigger_capture(self):
         print("Capture triggered manually.")
+
+    def open_settings(self):
+        if not hasattr(self, "settings_window") or self.settings_window is None:
+            self.settings_window = SettingsWindow()
+        self.settings_window.show()
+        self.settings_window.activateWindow()
 
     def quit_app(self):
         print("Quitting Shotr...")
