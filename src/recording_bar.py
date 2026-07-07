@@ -1,5 +1,5 @@
-from PyQt6.QtWidgets import (QWidget, QHBoxLayout, QPushButton, QLabel, 
-                             QComboBox, QGraphicsDropShadowEffect, QApplication)
+from PyQt6.QtWidgets import (QWidget, QHBoxLayout, QPushButton, QLabel,
+                             QGraphicsDropShadowEffect, QApplication)
 from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtCore import Qt, QTimer, QRect
 from recorder import VideoRecorder
@@ -34,31 +34,19 @@ GLASS_STYLE = """
         font-weight: 600;
         padding: 0 6px;
     }
-    QComboBox {
-        background-color: rgba(255, 255, 255, 10);
-        color: #F8FAFC;
-        border: 1px solid rgba(255, 255, 255, 20);
-        border-radius: 6px;
-        padding: 4px 8px;
-        font-family: "Inter", "Segoe UI", sans-serif;
-        font-size: 11px;
-        min-width: 80px;
-    }
-    QComboBox:hover {
-        background-color: rgba(255, 255, 255, 20);
-    }
-    QComboBox::drop-down {
-        border: none;
-        width: 16px;
-    }
-    QComboBox QAbstractItemView {
-        background-color: #1E293B;
-        color: #F8FAFC;
-        selection-background-color: rgba(99, 102, 241, 150);
-        border: 1px solid rgba(255, 255, 255, 20);
-        border-radius: 6px;
-    }
 """
+
+
+# Bars are parentless top-level windows: if the only reference lives on the
+# ScreenOverlay that spawned them, the next capture drops it, Qt destroys the
+# bar, and the ffmpeg recording is orphaned with no way to stop it.
+_active_bars = []
+
+
+def stop_all_recordings():
+    """Finalize any in-progress recordings (called when the app quits)."""
+    for bar in list(_active_bars):
+        bar.confirm()
 
 
 class RecordingControlBar(QWidget):
@@ -118,25 +106,7 @@ class RecordingControlBar(QWidget):
         sep2 = QLabel("│")
         sep2.setStyleSheet("color: rgba(255,255,255,20); padding: 0 2px;")
         layout.addWidget(sep2)
-        
-        # System Audio toggle
-        self.sys_audio_on = False
-        self.btn_audio = QPushButton("🔇")
-        self.btn_audio.setToolTip("System Audio: OFF")
-        self.btn_audio.clicked.connect(self.toggle_sys_audio)
-        layout.addWidget(self.btn_audio)
-        
-        # Mic selector
-        self.mic_combo = QComboBox()
-        self.mic_combo.addItem("🎤 No Mic")
-        self._populate_mics()
-        layout.addWidget(self.mic_combo)
-        
-        # Separator
-        sep3 = QLabel("│")
-        sep3.setStyleSheet("color: rgba(255,255,255,20); padding: 0 2px;")
-        layout.addWidget(sep3)
-        
+
         # Confirm (save)
         self.btn_confirm = QPushButton("✅")
         self.btn_confirm.setToolTip("Save Recording")
@@ -193,24 +163,11 @@ class RecordingControlBar(QWidget):
         
     def show_with_overlay(self):
         """Show both the control bar and the recording border overlay."""
+        _active_bars.append(self)
         self._overlay = RecordingOverlay(self.region_rect)
         self._overlay.show()
         self.show()
-    
-    def _populate_mics(self):
-        """List available audio input devices."""
-        try:
-            import pyaudio
-            pa = pyaudio.PyAudio()
-            for i in range(pa.get_device_count()):
-                info = pa.get_device_info_by_index(i)
-                if info.get("maxInputChannels", 0) > 0:
-                    name = info.get("name", f"Device {i}")
-                    self.mic_combo.addItem(f"🎤 {name[:25]}", i)
-            pa.terminate()
-        except ImportError:
-            pass  # pyaudio not installed
-    
+
     def _update_timer(self):
         elapsed = self.recorder.get_elapsed_seconds()
         mins = int(elapsed // 60)
@@ -234,15 +191,6 @@ class RecordingControlBar(QWidget):
             self.btn_pause.setText("▶")
             self.btn_pause.setToolTip("Resume")
     
-    def toggle_sys_audio(self):
-        self.sys_audio_on = not self.sys_audio_on
-        if self.sys_audio_on:
-            self.btn_audio.setText("🔊")
-            self.btn_audio.setToolTip("System Audio: ON")
-        else:
-            self.btn_audio.setText("🔇")
-            self.btn_audio.setToolTip("System Audio: OFF")
-    
     def restart(self):
         self.recorder.restart_recording(self.bbox)
     
@@ -259,6 +207,8 @@ class RecordingControlBar(QWidget):
         self._cleanup()
     
     def _cleanup(self):
+        if self in _active_bars:
+            _active_bars.remove(self)
         if self._overlay:
             self._overlay.close()
         self.close()

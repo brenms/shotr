@@ -27,29 +27,36 @@ RED        = "#EF4444"
 
 class AiWorker:
     """Runs Google Gemini image editing off the main thread."""
-    
-    def __init__(self, api_key, model, prompt, image_base64, callback):
+
+    def __init__(self, api_key, model, prompt, image_base64, callback, ref_image_base64=None):
         self.api_key = api_key
         self.model = model
         self.prompt = prompt
         self.image_base64 = image_base64
+        self.ref_image_base64 = ref_image_base64
         self.callback = callback
 
     def run(self):
         url = f"{GEMINI_API_BASE}/{self.model}:generateContent?key={self.api_key}"
         headers = {"Content-Type": "application/json"}
+        parts = [
+            {"text": self.prompt},
+            {
+                "inlineData": {
+                    "mimeType": "image/png",
+                    "data": self.image_base64
+                }
+            }
+        ]
+        if self.ref_image_base64:
+            parts.append({
+                "inlineData": {
+                    "mimeType": "image/png",
+                    "data": self.ref_image_base64
+                }
+            })
         payload = {
-            "contents": [{
-                "parts": [
-                    {"text": self.prompt},
-                    {
-                        "inlineData": {
-                            "mimeType": "image/png",
-                            "data": self.image_base64
-                        }
-                    }
-                ]
-            }],
+            "contents": [{"parts": parts}],
             "generationConfig": {
                 "responseModalities": ["IMAGE", "TEXT"]
             }
@@ -187,7 +194,9 @@ class AiChatPanel(QWidget):
         self._thread = None
         self._processing_bubble = None
         self._bottom_stretch = None
-        self._cancelled = False
+        # Monotonic id per request; results carrying an older id are stale
+        # (cancelled or superseded) and get dropped.
+        self._request_id = 0
         self._last_prompt = ""
         self._mask_active = False
         
@@ -447,10 +456,18 @@ class AiChatPanel(QWidget):
             self.add_bubble("⚠️ No image loaded to edit.", is_user=False, is_error=True)
             self._set_processing(False)
             return
-        
+
+        ref_b64 = self.ref_image_base64
+        if ref_b64:
+            prompt = ("The first image is the screenshot to edit; the second image "
+                      "is a reference to guide the edit. " + prompt)
+
         image_b64 = self.pixmap_to_base64(image_pixmap)
-        self._cancelled = False
-        worker = AiWorker(config.GEMINI_API_KEY, config.GEMINI_MODEL, prompt, image_b64, self._handle_result)
+        self._request_id += 1
+        rid = self._request_id
+        worker = AiWorker(config.GEMINI_API_KEY, config.GEMINI_MODEL, prompt, image_b64,
+                          lambda result, rid=rid: self._handle_result(rid, result),
+                          ref_image_base64=ref_b64)
         self._thread = threading.Thread(target=worker.run, daemon=True)
         self._thread.start()
         self.ref_image_base64 = None
@@ -472,7 +489,9 @@ class AiChatPanel(QWidget):
             self._processing_bubble = None
 
     def cancel_request(self):
-        self._cancelled = True
+        # The worker thread can't be interrupted mid-request; bumping the id
+        # makes its eventual result stale so it gets ignored on arrival.
+        self._request_id += 1
         self._remove_processing_bubble()
         self.add_bubble("Cancelled.", is_user=False)
         self._set_processing(False)
@@ -484,35 +503,34 @@ class AiChatPanel(QWidget):
 
     # ── Result handling ──────────────────────────────────────────────
 
-    def _handle_result(self, result):
-        QApplication.instance().postEvent(self, _AiResultEvent(result))
+    def _handle_result(self, rid, result):
+        QApplication.instance().postEvent(self, _AiResultEvent(rid, result))
 
     def customEvent(self, event):
         if isinstance(event, _AiResultEvent):
-            self._on_result(event.result)
+            self._on_result(event.rid, event.result)
 
-    def _on_result(self, result):
+    def _on_result(self, rid, result):
+        if rid != self._request_id:
+            return  # stale result from a cancelled/superseded request
         if not isinstance(result, tuple):
             return
-        
+
         kind = result[0]
-        
+
         # Progress update — just update the processing bubble text
         if kind == "progress":
-            if self._processing_bubble and not self._cancelled:
+            if self._processing_bubble:
                 # Find the QLabel inside the bubble and update text
                 for child in self._processing_bubble.findChildren(QLabel):
                     child.setText(f"⏳ {result[1]}")
                     break
             return
-        
+
         # Final result — always clean up processing state
         self._set_processing(False)
         self._remove_processing_bubble()
-        
-        if self._cancelled:
-            return
-        
+
         if kind == "success":
             pixmap = result[1]
             self.add_bubble("✅ Done! Image updated.", is_user=False, pixmap=pixmap)
@@ -529,7 +547,7 @@ class AiChatPanel(QWidget):
     def _friendly_error(self, error_type, detail=""):
         messages = {
             "upload_failed":  "📤 Upload failed\n\nCouldn't upload the image to the server. Check your connection.",
-            "auth_failed":    "🔑 Authentication failed\n\nYour API key is invalid or expired. Check .env.",
+            "auth_failed":    "🔑 Authentication failed\n\nYour API key is invalid or expired. Update it in Settings.",
             "rate_limited":   "🚦 Rate limited\n\nToo many requests. Wait a moment and try again.",
             "task_failed":    f"⚠️ Server error ({detail})\n\nThe API returned an error. Try again later.",
             "no_task_id":     "⚠️ Unexpected response\n\nThe server didn't return a task ID.",
@@ -545,6 +563,7 @@ class AiChatPanel(QWidget):
 
 class _AiResultEvent(QEvent):
     EVENT_TYPE = QEvent.Type(QEvent.registerEventType())
-    def __init__(self, result):
+    def __init__(self, rid, result):
         super().__init__(self.EVENT_TYPE)
+        self.rid = rid
         self.result = result

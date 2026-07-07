@@ -86,6 +86,12 @@ class ScreenOverlay(QWidget):
         self.toolbar = None
         self.recorder = VideoRecorder()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        # Tool windows don't take keyboard focus on show(); grab it so Esc works
+        self.activateWindow()
+        self.setFocus()
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.drawPixmap(self.rect(), self.background_pixmap)
@@ -104,9 +110,15 @@ class ScreenOverlay(QWidget):
             painter.setPen(QPen(QColor(255, 255, 255), 1))
             painter.drawRect(draw_rect.adjusted(-1, -1, 0, 0))
 
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+        else:
+            super().keyPressEvent(event)
+
     def mousePressEvent(self, event):
         if self.selection_done: return
-        
+
         if event.button() == Qt.MouseButton.LeftButton:
             self.start_pos = event.pos()
             self.end_pos = self.start_pos

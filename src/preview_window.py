@@ -158,6 +158,7 @@ class DrawableLabel(QWidget):
         self._mask_mode = False
         self._mask_pixmap = None
         self._mask_points = []  # for freehand stroke
+        self._mask_drawn = False
         self.set_base_pixmap(pixmap, save_history=False)
 
     def set_base_pixmap(self, pixmap, save_history=True):
@@ -236,10 +237,13 @@ class DrawableLabel(QWidget):
         if self._mask_pixmap:
             self._mask_pixmap.fill(Qt.GlobalColor.transparent)
         self._mask_points = []
+        self._mask_drawn = False
         self.update()
 
     def has_mask(self):
-        return self._mask_pixmap is not None and not self._mask_pixmap.isNull()
+        # The pixmap persists (transparent) after clearing, so track whether
+        # anything was actually painted onto it.
+        return self._mask_pixmap is not None and self._mask_drawn
 
     def get_masked_pixmap(self):
         """Return composite of image + mask highlights for sending to AI."""
@@ -263,6 +267,7 @@ class DrawableLabel(QWidget):
             p.drawPoint(pos)
         p.end()
         self._mask_points.append(pos)
+        self._mask_drawn = True
 
     # ── Mouse events ──
     def mousePressEvent(self, ev):
@@ -596,8 +601,10 @@ class PreviewWindow(QMainWindow):
     def save_as(self):
         path, _ = QFileDialog.getSaveFileName(self, "Save Image", str(self.default_save_path), "PNG (*.png);;JPEG (*.jpg)")
         if path:
-            self.canvas.current_pixmap.save(path)
-            Toast("✓ Saved", self)
+            if self.canvas.current_pixmap.save(path):
+                Toast("✓ Saved", self)
+            else:
+                Toast("✗ Save failed — check the file extension", self, error=True)
 
     def upload_img(self):
         buf = QBuffer()

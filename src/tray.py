@@ -1,9 +1,8 @@
-import sys
-import threading
 from pathlib import Path
 from PyQt6.QtWidgets import QSystemTrayIcon, QMenu, QApplication, QStyle
 from PyQt6.QtGui import QIcon, QAction
 from settings_window import SettingsWindow
+from recording_bar import stop_all_recordings
 
 class SystemTrayApp:
     def __init__(self, app: QApplication):
@@ -62,7 +61,8 @@ class SystemTrayApp:
         self.settings_window.activateWindow()
 
     def quit_app(self):
-        print("Quitting Shotr...")
+        # Finalize any active recording first — otherwise ffmpeg is left
+        # running after the app exits, recording the desktop indefinitely.
+        stop_all_recordings()
         self.app.quit()
-        sys.exit()
 
